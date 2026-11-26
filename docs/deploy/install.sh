@@ -6,7 +6,7 @@ bold="$(printf '\e[1m')"
 norm="$(printf '\e[0m')"
 err="$(printf '\e[1m\e[1;91mERROR: ')"
 
-WEB_ROOT="https:/neurospin-brainomics.github.io/brainomics-pages/_deploy"
+WEB_ROOT="https://neurospin-brainomics.github.io/brainomics-pages/deploy"
 
 OK() {
     echo -e "${green}OK${norm}"
