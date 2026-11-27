@@ -1,0 +1,3 @@
+# release files: downloaded by the publish workflow, never committed
+/docs/deploy/assets/
+/_site/

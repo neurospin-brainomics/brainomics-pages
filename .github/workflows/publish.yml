@@ -1,0 +1,138 @@
+---
+# Publish the site: docs/ and the files of a signed Deploy release (Deploy #193)
+#
+# Started by the `publish` job of the Deploy release workflow (with the tag),
+# by hand (Actions > Publish the site > Run workflow), or by a push to docs/.
+name: Publish the site
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Deploy release to publish (vX.Y.Z), empty for the latest'
+        required: false
+        default: ''
+      force:
+        description: 'Allow a release older than the one online'
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - 'keys/**'
+      - '.github/**'
+
+permissions:
+  contents: read
+
+# one publication at a time, none cancelled half-way
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  DEPLOY_REPO: neurospin-brainomics/Deploy
+  SITE_URL: https://neurospin-brainomics.github.io/brainomics-pages
+  ASSETS: docs/deploy/assets
+
+jobs:
+  build:
+    name: Build the site
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Deploy is private: read its releases with the App, and nothing else
+      - name: Token to read the Deploy releases
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PAGES_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PAGES_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: Deploy
+          permission-contents: read
+
+      - name: Choose the release
+        id: release
+        run: |
+          tag="${INPUT_TAG:-}"
+          if [ -z "$tag" ]; then
+            tag="$(gh release view --repo "$DEPLOY_REPO" --json tagName -q .tagName)"
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::invalid release tag (expected vX.Y.Z): $tag"
+            exit 1
+          fi
+          # never go back to an older release, unless a person asks for it
+          online="$(curl -fsL "$SITE_URL/deploy/assets/TAG" || true)"
+          if [[ "$online" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$online" != "$tag" ]] &&
+            [ "$(printf '%s\n%s\n' "$online" "$tag" | sort -V | tail -1)" = "$online" ]; then
+            if [ "$FORCE" = true ] && [[ "$ACTOR" != *'[bot]' ]]; then
+              echo "::warning::$ACTOR publishes $tag, older than $online (forced)"
+            else
+              echo "::error::$tag is older than the release online ($online): run by hand with 'force'"
+              exit 1
+            fi
+          fi
+          echo "Publish $tag (online: ${online:-none})"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          FORCE: ${{ inputs.force }}
+          ACTOR: ${{ github.triggering_actor }}
+
+      # all the files of the release, unchanged; nothing else in assets/
+      - name: Download the release
+        run: |
+          rm -rf "$ASSETS" docs/deploy/deploy-get-assets.sh
+          gh release download "$TAG" --repo "$DEPLOY_REPO" --dir "$ASSETS"
+          ls -l "$ASSETS"
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+
+      - name: Verify the release
+        run: .github/verify-release.sh "$ASSETS" "$TAG" keys/release-key.der
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+
+      # as the former "Deploy from a branch" build (README.md -> index.html)
+      - name: Build with Jekyll
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697 # v1.0.13
+        with:
+          source: ./docs
+          destination: ./_site
+
+      - name: Verify the built site
+        run: .github/verify-release.sh _site/deploy/assets "$TAG" keys/release-key.der
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+
+  # separate job: the App token never meets the Pages permissions
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
